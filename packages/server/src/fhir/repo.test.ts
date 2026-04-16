@@ -55,6 +55,7 @@ import { bundleContains, createTestProject, withTestContext } from '../test.setu
 import { AuditEventOutcome, createAuditEvent, ReadInteraction, RestfulOperationType } from '../util/auditevent';
 import * as workersModule from '../workers';
 import { getRepoForLogin } from './accesspolicy';
+import { createProjectResource } from './operations/projectinit';
 import type { SystemRepository } from './repo';
 import {
   getGlobalSystemRepo,
@@ -83,10 +84,11 @@ describe('FHIR Repo', () => {
     const config = await loadTestConfig();
     await initAppServices(config);
 
-    testProject = await globalSystemRepo.createResource({
-      resourceType: 'Project',
-      id: randomUUID(),
-    });
+    testProject = (
+      await createProjectResource(globalSystemRepo, {
+        resourceType: 'Project',
+      })
+    ).project;
     systemRepo = await getProjectSystemRepo(testProject);
     testProjectRepo = new Repository({
       shardId: testProjectShardId,
@@ -1015,7 +1017,7 @@ describe('FHIR Repo', () => {
 
       // Create a login using super admin with a date in the distant past
       // This takes advantage of the fact that super admins can set meta.lastUpdated
-      const login = await systemRepo.createResource<Login>({
+      const login = await globalSystemRepo.createResource<Login>({
         resourceType: 'Login',
         meta: {
           lastUpdated: oldDate,
