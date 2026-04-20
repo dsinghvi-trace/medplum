@@ -132,6 +132,11 @@ export async function createProjectResource(
   const shardId = systemRepo.shardId;
   setProjectShard(shardId, project);
 
+  // avoid a transaction if already on the global shard
+  if (shardId === GLOBAL_SHARD_ID) {
+    return { project: await systemRepo.createResource(project, options), shardId };
+  }
+
   const created = await systemRepo.withTransaction(async () => {
     const shardProject = await systemRepo.createResource(project, options);
     // Utilize syncResourceFromShard to bootstrap the project on the global shard.
