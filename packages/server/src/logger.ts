@@ -6,7 +6,7 @@ import { requestContextStore } from './request-context-store';
 export const globalLogger = new Logger(
   (msg) => console.log(msg),
   undefined,
-  process.env.NODE_ENV === 'testx' ? LogLevel.ERROR : LogLevel.INFO
+  process.env.NODE_ENV === 'test' ? LogLevel.ERROR : LogLevel.INFO
 );
 
 function write(msg: string): void {
