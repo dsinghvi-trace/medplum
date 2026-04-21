@@ -79,6 +79,36 @@ export async function createProjectMembership(
 }
 
 /**
+ * Returns true if the login still needs MFA verification.
+ *
+ * MFA is enforced for every authentication method — not just password — so that non-password
+ * flows (google, external, exchange) cannot bypass an MFA requirement by producing a login
+ * that never passes through the verification prompt.
+ * @param user - The user associated with the login.
+ * @param login - The login to check.
+ * @returns True if the user has MFA enrolled or required, and the login has not been verified.
+ */
+export function requiresMfaVerification(user: User, login: Login): boolean {
+  if (login.mfaVerified) {
+    return false;
+  }
+  return !!(user.mfaEnrolled || user.mfaRequired);
+}
+
+/**
+ * Throws if the login requires MFA verification but has not been verified.
+ * Used in non-interactive authentication flows (token exchange, direct external JWT)
+ * where we cannot prompt the user — the request is rejected outright.
+ * @param user - The user associated with the login.
+ * @param login - The login to check.
+ */
+export function assertMfaVerified(user: User, login: Login): void {
+  if (requiresMfaVerification(user, login)) {
+    throw new OperationOutcomeError(badRequest('MFA verification required'));
+  }
+}
+
+/**
  * Sends a login response to the client.
  * If the user has multiple profiles, sends the list of profiles to choose from.
  * Otherwise, sends the authorization code.
@@ -89,7 +119,7 @@ export async function sendLoginResult(res: Response, login: Login): Promise<void
   const systemRepo = getGlobalSystemRepo();
   const user = await systemRepo.readReference<User>(login.user as Reference<User>);
 
-  if (user.mfaRequired && !user.mfaEnrolled && login.authMethod === 'password' && !login.mfaVerified) {
+  if (user.mfaRequired && !user.mfaEnrolled && !login.mfaVerified) {
     const accountName = `Medplum - ${user.email}`;
     const issuer = 'medplum.com';
     const secret = user.mfaSecret as string;
@@ -98,7 +128,7 @@ export async function sendLoginResult(res: Response, login: Login): Promise<void
     return;
   }
 
-  if (user.mfaEnrolled && login.authMethod === 'password' && !login.mfaVerified) {
+  if (user.mfaEnrolled && !login.mfaVerified) {
     res.json({ login: login.id, mfaRequired: true });
     return;
   }

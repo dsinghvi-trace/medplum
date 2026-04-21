@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { WithId } from '@medplum/core';
 import { ContentType } from '@medplum/core';
-import type { ClientApplication, Project } from '@medplum/fhirtypes';
+import type { ClientApplication, Project, User } from '@medplum/fhirtypes';
 import { randomUUID } from 'crypto';
 import express from 'express';
 import fetch from 'node-fetch';
@@ -11,8 +11,9 @@ import { createClient } from '../admin/client';
 import { inviteUser } from '../admin/invite';
 import { initApp, shutdownApp } from '../app';
 import { loadTestConfig } from '../config/loader';
-import { getProjectSystemRepo } from '../fhir/repo';
+import { getGlobalSystemRepo, getProjectSystemRepo } from '../fhir/repo';
 import { withTestContext } from '../test.setup';
+import { getUserByEmail } from '../oauth/utils';
 import { registerNew } from './register';
 
 jest.mock('node-fetch');
@@ -195,5 +196,55 @@ describe('Token Exchange', () => {
     });
     expect(res.status).toBe(200);
     expect(res.body.access_token).toBeTruthy();
+  });
+
+  // Regression: TRACE-009 — token exchange must not bypass MFA.
+  // A user with MFA enrolled cannot exchange an external IDP token for Medplum tokens
+  // because the exchange flow never prompts for a second factor.
+  test('MFA enrolled user cannot bypass via token exchange', async () => {
+    let mfaExchangeClient: ClientApplication;
+    const mfaDomain = randomUUID() + '.example.com';
+    const mfaEmail = `mfa-${randomUUID()}@${mfaDomain}`;
+
+    await withTestContext(async () => {
+      const registration = await registerNew({
+        firstName: 'Mfa',
+        lastName: 'User',
+        projectName: 'Mfa User Project',
+        email: mfaEmail,
+        password: 'password!@#',
+      });
+
+      const mfaProjectRepo = await getProjectSystemRepo(registration.project);
+      mfaExchangeClient = await createClient(mfaProjectRepo, {
+        project: registration.project,
+        name: 'Mfa Exchange Client',
+        redirectUri: `https://${mfaDomain}/auth/callback`,
+        identityProvider: {
+          authorizeUrl: 'https://example.com/oauth2/authorize',
+          tokenUrl: 'https://example.com/oauth2/token',
+          userInfoUrl: 'https://example.com/oauth2/userinfo',
+          clientId: '123',
+          clientSecret: '456',
+        },
+      });
+
+      const user = (await getUserByEmail(mfaEmail, registration.project.id)) as WithId<User>;
+      await getGlobalSystemRepo().updateResource<User>({ ...user, mfaEnrolled: true });
+    });
+
+    (fetch as unknown as jest.Mock).mockImplementation(() => ({
+      status: 200,
+      headers: { get: () => ContentType.JSON },
+      json: () => ({ email: mfaEmail }),
+    }));
+
+    const res = await request(app).post('/auth/exchange').type('json').send({
+      externalAccessToken: 'xyz',
+      clientId: mfaExchangeClient!.id,
+    });
+    expect(res.status).toBe(400);
+    expect(res.body.access_token).toBeUndefined();
+    expect(res.body.error_description).toBe('MFA verification required');
   });
 });

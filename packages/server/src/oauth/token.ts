@@ -22,7 +22,7 @@ import type { JWTVerifyOptions } from 'jose';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { randomUUID } from 'node:crypto';
 import { getUserConfiguration } from '../auth/me';
-import { getProjectIdByClientId } from '../auth/utils';
+import { assertMfaVerified, getProjectIdByClientId } from '../auth/utils';
 import { getConfig } from '../config/loader';
 import { getAccessPolicyForLogin } from '../fhir/accesspolicy';
 import { getGlobalSystemRepo } from '../fhir/repo';
@@ -258,6 +258,17 @@ async function handleAuthorizationCode(req: Request, res: Response): Promise<voi
     }
   }
 
+  // Enforce MFA at the code-redemption step.
+  // External auth callbacks issue an authorization code without going through sendLoginResult,
+  // so the code exchange is the last line of defense before tokens are issued.
+  const user = await systemRepo.readReference<User>(login.user as Reference<User>);
+  try {
+    assertMfaVerified(user, login);
+  } catch {
+    sendTokenError(res, 'invalid_request', 'MFA verification required');
+    return;
+  }
+
   await sendTokenResponse(res, login, client);
 }
 
@@ -435,6 +446,16 @@ export async function exchangeExternalAuthToken(
     forceUseFirstMembership: true,
     membershipId,
   });
+
+  // Token exchange is non-interactive and cannot prompt for MFA,
+  // so reject the exchange entirely when the user requires MFA verification.
+  const user = await systemRepo.readReference<User>(login.user as Reference<User>);
+  try {
+    assertMfaVerified(user, login);
+  } catch {
+    sendTokenError(res, 'invalid_request', 'MFA verification required');
+    return;
+  }
 
   await sendTokenResponse(res, login, client);
 }

@@ -204,6 +204,38 @@ describe('Google Auth', () => {
     expect(user).toBeDefined();
   });
 
+  // Regression: TRACE-009 — Google sign-in previously only checked MFA for
+  // authMethod === 'password'. An MFA-enrolled user could log in via Google without
+  // presenting their second factor. Ensure the MFA prompt is returned now.
+  test('MFA enrolled user must complete MFA on Google auth', async () => {
+    const email = `mfa-google-${randomUUID()}@example.com`;
+    const password = 'password!@#';
+
+    await withTestContext(async () => {
+      await registerNew({
+        firstName: 'Google',
+        lastName: 'Mfa',
+        projectName: 'Mfa Google Project',
+        email,
+        password,
+      });
+      const user = (await getUserByEmail(email, undefined)) as User & { id: string };
+      await systemRepo.updateResource<User>({ ...user, mfaEnrolled: true });
+    });
+
+    const res = await request(app)
+      .post('/auth/google')
+      .type('json')
+      .send({
+        googleClientId: getConfig().googleClientId,
+        googleCredential: createCredential('Test', 'Test', email),
+      });
+    expect(res.status).toBe(200);
+    expect(res.body.login).toBeDefined();
+    expect(res.body.mfaRequired).toBe(true);
+    expect(res.body.code).toBeUndefined();
+  });
+
   test('Require Google auth', async () => {
     const email = `google${randomUUID()}@example.com`;
     const password = 'password!@#';

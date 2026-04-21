@@ -12,8 +12,9 @@ import { inviteUser } from '../admin/invite';
 import { initApp, shutdownApp } from '../app';
 import { loadTestConfig } from '../config/loader';
 import type { SystemRepository } from '../fhir/repo';
-import { getProjectSystemRepo } from '../fhir/repo';
+import { getGlobalSystemRepo, getProjectSystemRepo } from '../fhir/repo';
 import { withTestContext } from '../test.setup';
+import { getUserByEmail } from '../oauth/utils';
 import { registerNew } from './register';
 
 jest.mock('node-fetch');
@@ -249,6 +250,45 @@ describe('External', () => {
     expect(redirect.host).toStrictEqual(domain);
     expect(redirect.pathname).toStrictEqual('/auth/callback');
     expect(redirect.searchParams.get('code')).toBeTruthy();
+  });
+
+  // Regression: TRACE-009 — external-auth callback must not issue a login code
+  // directly to a client redirect URI when the user requires MFA. Instead, the flow
+  // must fall through to the Medplum sign-in page so MFA can be completed first.
+  test('ClientApplication MFA enrolled falls back to sign-in', async () => {
+    await withTestContext(async () => {
+      const user = (await getUserByEmail(email, project.id)) as WithId<User>;
+      await getGlobalSystemRepo().updateResource<User>({ ...user, mfaEnrolled: true });
+    });
+
+    try {
+      const url = appendQueryParams('/auth/external', {
+        code: randomUUID(),
+        state: JSON.stringify({ redirectUri, clientId: externalAuthClient.id }),
+      });
+
+      (fetch as unknown as jest.Mock).mockImplementation(() => ({
+        ok: true,
+        status: 200,
+        json: () => buildTokens(email),
+      }));
+
+      const res = await request(app).get(url);
+      expect(res.status).toBe(302);
+
+      const redirect = new URL(res.header.location);
+      // Must not redirect to the client app with a login code.
+      expect(redirect.host).not.toStrictEqual(domain);
+      expect(redirect.searchParams.get('code')).toBeNull();
+      // Must redirect to the Medplum sign-in page carrying only the login id.
+      expect(redirect.pathname).toStrictEqual('/signin');
+      expect(redirect.searchParams.get('login')).toBeTruthy();
+    } finally {
+      await withTestContext(async () => {
+        const user = (await getUserByEmail(email, project.id)) as WithId<User>;
+        await getGlobalSystemRepo().updateResource<User>({ ...user, mfaEnrolled: false });
+      });
+    }
   });
 
   test('ClientApplication with DomainConfiguration success', async () => {

@@ -10,7 +10,7 @@ import {
   OperationOutcomeError,
   parseJWTPayload,
 } from '@medplum/core';
-import type { ClientApplication, DomainConfiguration, IdentityProvider, Project } from '@medplum/fhirtypes';
+import type { ClientApplication, DomainConfiguration, IdentityProvider, Project, Reference, User } from '@medplum/fhirtypes';
 import type { Request, Response } from 'express';
 import fetch from 'node-fetch';
 import { randomUUID } from 'node:crypto';
@@ -22,6 +22,7 @@ import { getClientRedirectUri } from '../oauth/clients';
 import type { CodeChallengeMethod } from '../oauth/utils';
 import { getClientApplication, tryLogin } from '../oauth/utils';
 import { getDomainConfiguration } from './method';
+import { requiresMfaVerification } from './utils';
 
 /*
  * External authentication callback
@@ -120,7 +121,16 @@ export async function externalCallbackHandler(req: Request, res: Response): Prom
     userAgent: req.get('User-Agent'),
   });
 
-  if (login.membership && body.redirectUri && client) {
+  // If the user requires MFA, don't redirect to the client application with a login code.
+  // Instead fall through to the Medplum sign-in page, which lets the frontend complete MFA
+  // verification via /auth/mfa/verify before the code is exchanged for tokens.
+  let mfaRequired = false;
+  if (login.membership && login.user) {
+    const user = await getGlobalSystemRepo().readReference<User>(login.user as Reference<User>);
+    mfaRequired = requiresMfaVerification(user, login);
+  }
+
+  if (!mfaRequired && login.membership && body.redirectUri && client) {
     // Get the redirect URI from the client application
     let redirectUri = getClientRedirectUri(client, body.redirectUri);
 

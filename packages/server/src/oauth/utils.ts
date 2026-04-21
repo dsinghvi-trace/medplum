@@ -1222,6 +1222,19 @@ async function tryExternalAuthLogin(
     return undefined;
   }
 
+  // Block direct external JWT auth when the user requires MFA.
+  // This path returns an AuthState directly and cannot prompt for a second factor,
+  // so MFA would otherwise be silently bypassed.
+  if (membership.user) {
+    const user = await systemRepo.readReference<User>(membership.user as Reference<User>);
+    if (user.mfaEnrolled || user.mfaRequired) {
+      getLogger().warn('Blocked external JWT auth: MFA required but not verified', {
+        user: membership.user.reference,
+      });
+      return undefined;
+    }
+  }
+
   const [profileType] = parseReference(membership.profile);
 
   const login = await systemRepo.createResource<Login>({
